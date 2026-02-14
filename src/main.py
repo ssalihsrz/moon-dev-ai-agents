@@ -5,22 +5,16 @@ Main entry point for running trading agents
 
 import os
 import sys
+import importlib
 from termcolor import cprint
 from dotenv import load_dotenv
 import time
 from datetime import datetime, timedelta
-from config import *
+from config import EXCLUDED_TOKENS, MONITORED_TOKENS, SLEEP_BETWEEN_RUNS_MINUTES
 
 # Add project root to Python path
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(project_root)
-
-# Import agents
-from src.agents.trading_agent import TradingAgent
-from src.agents.risk_agent import RiskAgent
-from src.agents.strategy_agent import StrategyAgent
-from src.agents.copybot_agent import CopyBotAgent
-from src.agents.sentiment_agent import SentimentAgent
 
 # Load environment variables
 load_dotenv()
@@ -37,29 +31,52 @@ ACTIVE_AGENTS = {
     # 'portfolio': False,  # Future portfolio optimization agent
 }
 
+AGENT_CLASS_MAP = {
+    "risk": ("src.agents.risk_agent", "RiskAgent"),
+    "trading": ("src.agents.trading_agent", "TradingAgent"),
+    "strategy": ("src.agents.strategy_agent", "StrategyAgent"),
+    "copybot": ("src.agents.copybot_agent", "CopyBotAgent"),
+    "sentiment": ("src.agents.sentiment_agent", "SentimentAgent"),
+}
+
+
+def _build_agent(agent_name: str):
+    """Import and initialize agent lazily to avoid hard startup dependencies."""
+    module_name, class_name = AGENT_CLASS_MAP[agent_name]
+    module = importlib.import_module(module_name)
+    agent_class = getattr(module, class_name)
+    return agent_class()
+
 def run_agents():
     """Run all active agents in sequence"""
     try:
-        # Initialize active agents
-        trading_agent = TradingAgent() if ACTIVE_AGENTS['trading'] else None
-        risk_agent = RiskAgent() if ACTIVE_AGENTS['risk'] else None
-        strategy_agent = StrategyAgent() if ACTIVE_AGENTS['strategy'] else None
-        copybot_agent = CopyBotAgent() if ACTIVE_AGENTS['copybot'] else None
-        sentiment_agent = SentimentAgent() if ACTIVE_AGENTS['sentiment'] else None
+        active_instances = {}
+        for name, is_active in ACTIVE_AGENTS.items():
+            if not is_active:
+                active_instances[name] = None
+                continue
+            try:
+                active_instances[name] = _build_agent(name)
+            except Exception as exc:
+                cprint(f"❌ Failed to initialize {name} agent: {exc}", "red")
+                active_instances[name] = None
 
         while True:
             try:
                 # Run Risk Management
+                risk_agent = active_instances.get("risk")
                 if risk_agent:
                     cprint("\n🛡️ Running Risk Management...", "cyan")
                     risk_agent.run()
 
                 # Run Trading Analysis
+                trading_agent = active_instances.get("trading")
                 if trading_agent:
                     cprint("\n🤖 Running Trading Analysis...", "cyan")
                     trading_agent.run()
 
                 # Run Strategy Analysis
+                strategy_agent = active_instances.get("strategy")
                 if strategy_agent:
                     cprint("\n📊 Running Strategy Analysis...", "cyan")
                     for token in MONITORED_TOKENS:
@@ -68,11 +85,13 @@ def run_agents():
                             strategy_agent.get_signals(token)
 
                 # Run CopyBot Analysis
+                copybot_agent = active_instances.get("copybot")
                 if copybot_agent:
                     cprint("\n🤖 Running CopyBot Portfolio Analysis...", "cyan")
                     copybot_agent.run_analysis_cycle()
 
                 # Run Sentiment Analysis
+                sentiment_agent = active_instances.get("sentiment")
                 if sentiment_agent:
                     cprint("\n🎭 Running Sentiment Analysis...", "cyan")
                     sentiment_agent.run()

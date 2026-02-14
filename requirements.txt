@@ -39,3 +39,7 @@ ta-lib>=0.4.0
 PyPDF2>=3.0.0
 youtube-transcript-api>=0.6.2
 pandas-ta>=0.3.14b0
+coinbase-advanced-py>=1.8.2
+questrade-api>=1.0.3
+wsimple>=3.0.1
+ruff>=0.15.1

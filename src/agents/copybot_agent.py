@@ -14,16 +14,25 @@ Need an API key? for a limited time, bootcamp members get free api keys for clau
 import os
 import pandas as pd
 import anthropic
-from termcolor import colored, cprint
 from dotenv import load_dotenv
-from datetime import datetime, timedelta
 import time
-from src.config import *
-from src import nice_funcs as n
-from src.data.ohlcv_collector import collect_all_tokens, collect_token_data
+from src.config import (
+    AI_MAX_TOKENS,
+    AI_MODEL,
+    AI_TEMPERATURE,
+    EXCLUDED_TOKENS,
+    MAX_POSITION_PERCENTAGE,
+    STRATEGY_MIN_CONFIDENCE,
+    tx_sleep,
+    usd_size,
+)
+from src.execution.trade_executor import TradeExecutor
 
 # Data path for current copybot portfolio
-COPYBOT_PORTFOLIO_PATH = '/Users/md/Dropbox/dev/github/solana-copy-trader/csvs/current_portfolio.csv'
+COPYBOT_PORTFOLIO_PATH = os.getenv(
+    "COPYBOT_PORTFOLIO_PATH",
+    "src/data/current_portfolio.csv",
+)
 
 # LLM Prompts
 PORTFOLIO_ANALYSIS_PROMPT = """
@@ -69,17 +78,19 @@ class CopyBotAgent:
         """Initialize the CopyBot agent with LLM"""
         load_dotenv()
         self.client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_KEY"))
+        self.executor = TradeExecutor()
+        self.portfolio_path = COPYBOT_PORTFOLIO_PATH
         self.recommendations_df = pd.DataFrame(columns=['token', 'action', 'confidence', 'reasoning'])
         print("🤖 Moon Dev's CopyBot Agent initialized!")
         
     def load_portfolio_data(self):
         """Load current copybot portfolio data"""
         try:
-            if not os.path.exists(COPYBOT_PORTFOLIO_PATH):
-                print(f"❌ Portfolio file not found: {COPYBOT_PORTFOLIO_PATH}")
+            if not os.path.exists(self.portfolio_path):
+                print(f"❌ Portfolio file not found: {self.portfolio_path}")
                 return False
                 
-            self.portfolio_df = pd.read_csv(COPYBOT_PORTFOLIO_PATH)
+            self.portfolio_df = pd.read_csv(self.portfolio_path)
             print("💼 Current copybot portfolio loaded!")
             print(self.portfolio_df)
             return True
@@ -107,6 +118,7 @@ class CopyBotAgent:
             # Get OHLCV data - Use collect_token_data instead of collect_all_tokens
             print("\n📊 Fetching OHLCV data...")
             try:
+                from src.data.ohlcv_collector import collect_token_data
                 token_market_data = collect_token_data(token)
                 print("\n🔍 OHLCV Data Retrieved:")
                 if token_market_data is None or token_market_data.empty:
@@ -169,7 +181,7 @@ class CopyBotAgent:
                 if 'confidence' in line.lower():
                     try:
                         confidence = int(''.join(filter(str.isdigit, line)))
-                    except:
+                    except ValueError:
                         confidence = 50
             
             # Store recommendation
@@ -187,7 +199,7 @@ class CopyBotAgent:
             print(f"\n📊 Summary for {position_data['name'].values[0]}:")
             print(f"Action: {action}")
             print(f"Confidence: {confidence}%")
-            print(f"🎯 Position Analysis Complete!")
+            print("🎯 Position Analysis Complete!")
             return response
             
         except Exception as e:
@@ -207,16 +219,25 @@ class CopyBotAgent:
                 # instead of try/excempt it just looks for nothing and continues
                 # if action == "NOTHING" or token in EXCLUDED_TOKENS:
                 #     continue
-                    
-                if confidence < STRATEGY_MIN_CONFIDENCE:
-                    print(f"⚠️ Skipping {token}: Confidence {confidence}% below threshold")
+
+                min_confidence_pct = (
+                    STRATEGY_MIN_CONFIDENCE * 100
+                    if STRATEGY_MIN_CONFIDENCE <= 1
+                    else STRATEGY_MIN_CONFIDENCE
+                )
+
+                if confidence < min_confidence_pct:
+                    print(
+                        f"⚠️ Skipping {token}: Confidence {confidence}% "
+                        f"below threshold {min_confidence_pct:.1f}%"
+                    )
                     continue
                 
                 print(f"\n🎯 Processing {action} for {token}...")
                 
                 try:
                     # Get current position value
-                    current_position = n.get_token_balance_usd(token)
+                    current_position = self.executor.get_position_value_usd(token)
                     
                     if action == "BUY":
                         # Calculate position size based on confidence
@@ -234,33 +255,24 @@ class CopyBotAgent:
                             continue
                             
                         print(f"🛍️ Buying ${amount_to_buy:.2f} of {token}")
-                        
-                        # Execute the buy using nice_funcs
-                        success = n.ai_entry(
-                            token,
-                            amount_to_buy
+                        result = self.executor.buy_to_target(
+                            symbol=token,
+                            target_value_usd=target_size,
+                            current_value_usd=current_position,
                         )
-                        
-                        if success:
-                            print(f"✅ Successfully bought {token}")
+                        if result is None:
+                            print(f"ℹ️ No buy needed for {token}; already at target.")
                         else:
-                            print(f"❌ Trade execution failed for {token}")
+                            print(f"✅ Successfully submitted buy for {token} ({result.order_id})")
                                 
                     elif action == "SELL":
                         if current_position > 0:
                             print(f"💰 Selling position worth ${current_position:.2f}")
-                            
-                            # Execute the sell using nice_funcs
-                            success = n.chunk_kill(
-                                token,
-                                max_usd_order_size,  # From config.py
-                                slippage  # From config.py
-                            )
-                            
-                            if success:
-                                print(f"✅ Successfully sold {token}")
+                            result = self.executor.sell_all(token)
+                            if result is None:
+                                print(f"ℹ️ No open position found for {token}")
                             else:
-                                print(f"❌ Failed to sell {token}")
+                                print(f"✅ Successfully submitted sell for {token} ({result.order_id})")
                         else:
                             print("ℹ️ No position to sell")
                     

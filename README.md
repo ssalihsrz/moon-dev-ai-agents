@@ -169,6 +169,35 @@ python 3.10.9 is what was used during dev
    - Toggle agents on/off as needed
    - Monitor logs for performance
 
+## 🏦 Multi-Broker Execution (Coinbase, Questrade, Wealthsimple, Paper)
+
+By default, execution is Solana-first (`nice_funcs.py`). This repo now includes a broker routing layer so you can switch execution venues without rewriting agent logic.
+
+Set this in your `.env`:
+
+```bash
+EXECUTION_BROKER=paper
+```
+
+Supported values:
+- `solana` (existing behavior)
+- `paper` (local state file + market-price simulation)
+- `coinbase` (Coinbase Advanced Trade API)
+- `questrade` (Questrade REST API)
+- `wealthsimple` (via `wsimple`, unofficial wrapper)
+
+Use the smoke test script to validate connectivity and safe order flow:
+
+```bash
+python3 src/scripts/broker_smoke_test.py --broker paper --symbol BTC-USD --buy-usd 50
+python3 src/scripts/broker_smoke_test.py --broker coinbase --symbol BTC-USD --buy-usd 10 --live
+```
+
+Notes:
+- For non-Solana brokers, map your strategy token names to venue symbols with `BROKER_SYMBOL_MAP_JSON`.
+- Wealthsimple automation depends on an unofficial API wrapper and may require token refresh or OTP handling.
+- Start with paper mode first, then graduate to live trading after validating every execution path.
+
 ---
 *Built with love by Moon Dev - Pioneering the future of AI-powered trading*
 
